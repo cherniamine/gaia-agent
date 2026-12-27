@@ -1,0 +1,9 @@
+smolagents
+litellm
+requests
+pandas
+numpy
+openpyxl
+Pillow
+duckduckgo-search
+python-dotenv
