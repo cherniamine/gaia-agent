@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +69,6 @@ def clean_answer(text: Any) -> str:
         "",
         answer,
     )
-    # Remove matching outer quotes, including repeated outer quotes.
     for _ in range(2):
         if len(answer) >= 2 and answer[0] == answer[-1] and answer[0] in "\"'":
             answer = answer[1:-1].strip()
@@ -82,17 +82,23 @@ def clean_answer(text: Any) -> str:
 
 
 def build_model() -> Any:
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    hf_token = os.getenv("HF_TOKEN")
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    hf_token = os.getenv("HF_TOKEN", "").strip()
+
     if gemini_key:
         from smolagents import LiteLLMModel
 
-        return LiteLLMModel(model_id="gemini/gemini-2.0-flash", api_key=gemini_key)
+        model_id = os.getenv("GEMINI_MODEL_ID", "gemini/gemini-3.8-flash").strip()
+        print(f"Using LiteLLM model: {model_id}")
+        return LiteLLMModel(model_id=model_id, api_key=gemini_key)
+
     if hf_token:
         from smolagents import InferenceClientModel
 
-        model_id = os.getenv("HF_MODEL_ID", "Qwen/Qwen2.5-Coder-32B-Instruct")
+        model_id = os.getenv("HF_MODEL_ID", "Qwen/Qwen2.5-Coder-32B-Instruct").strip()
+        print(f"Using HF Inference model: {model_id}")
         return InferenceClientModel(model_id=model_id, token=hf_token)
+
     raise RuntimeError(
         "Set GEMINI_API_KEY or HF_TOKEN (copy .env.example to .env)."
     )
@@ -118,6 +124,7 @@ def build_agent() -> Any:
             "csv",
             "os",
             "openpyxl",
+            "pypdf",
             "PIL",
             "datetime",
             "collections",
@@ -147,7 +154,7 @@ Output requirements:
 An attached file is available at this local path:
 {file_path.as_posix()}
 
-Inspect the file using Python. Use pandas/openpyxl for spreadsheets and normal text/file reading for text formats. Do not assume file contents; inspect and calculate as needed.
+Inspect the file using Python. Use pandas/openpyxl for spreadsheets, pypdf for PDFs, and normal text/file reading for text formats. Do not assume file contents; inspect and calculate as needed.
 """
     return prompt
 
@@ -202,6 +209,21 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def run_with_retry(agent: Any, prompt: str, attempts: int = 3) -> Any:
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return agent.run(prompt)
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            print(f"Agent attempt {attempt}/{attempts} failed: {exc}", file=sys.stderr)
+            if attempt < attempts:
+                wait = 5 * attempt
+                print(f"Retrying in {wait}s...", file=sys.stderr)
+                time.sleep(wait)
+    raise last_error  # type: ignore[misc]
+
+
 def main() -> int:
     load_dotenv()
     args = parse_args()
@@ -251,7 +273,7 @@ def main() -> int:
 
         prompt = make_prompt(question, file_path)
         try:
-            raw_answer = agent.run(prompt)
+            raw_answer = run_with_retry(agent, prompt)
             submitted_answer = clean_answer(raw_answer)
         except Exception as exc:
             print(f"Task {task_id} agent failed: {exc}", file=sys.stderr)
